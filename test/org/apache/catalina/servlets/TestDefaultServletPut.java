@@ -178,6 +178,58 @@ public class TestDefaultServletPut extends TomcatBaseTest {
     }
 
 
+    /*
+     * CVE-2017-12617: a PUT to a path ending in '/' must not create a file (the
+     * Java File API ignores the trailing '/'), otherwise a JSP can be uploaded
+     * to a server where PUT is enabled.
+     */
+    @Test
+    public void testPutTrailingSlashDoesNotCreateFile() throws Exception {
+        startTomcat();
+
+        int rc = put("/test.jsp/", null, START_TEXT, START_LEN);
+        Assert.assertEquals(HttpServletResponse.SC_CONFLICT, rc);
+        Assert.assertFalse(new File(tempDocBase, "test.jsp").exists());
+    }
+
+
+    /*
+     * CVE-2017-12617: a PUT to a path ending in '/' must not overwrite an
+     * existing file of the same name.
+     */
+    @Test
+    public void testPutTrailingSlashDoesNotOverwriteFile() throws Exception {
+        startTomcat();
+
+        Assert.assertEquals(HttpServletResponse.SC_CREATED,
+                put("/test.jsp", null, START_TEXT, START_LEN));
+
+        int rc = put("/test.jsp/", null, PATCH_TEXT, PATCH_LEN);
+        Assert.assertEquals(HttpServletResponse.SC_CONFLICT, rc);
+        Assert.assertEquals(START_TEXT, get("/test.jsp"));
+    }
+
+
+    /*
+     * CVE-2017-12617: a file must not be served for a path that ends in '/'
+     * (that would expose the source of a JSP).
+     */
+    @Test
+    public void testGetTrailingSlashFileNotFound() throws Exception {
+        startTomcat();
+
+        Assert.assertEquals(HttpServletResponse.SC_CREATED,
+                put("/test.jsp", null, START_TEXT, START_LEN));
+
+        ByteChunk responseBody = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + "/test.jsp/",
+                responseBody, null);
+        Assert.assertEquals(HttpServletResponse.SC_NOT_FOUND, rc);
+        Assert.assertTrue(ctxt.getResources().getResource("/test.jsp").isFile());
+        Assert.assertFalse(ctxt.getResources().getResource("/test.jsp/").exists());
+    }
+
+
     private void startTomcat() throws Exception {
         File dir = new File(tempDocBase, "dir");
         Assert.assertTrue(dir.mkdirs() || dir.isDirectory());

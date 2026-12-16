@@ -67,6 +67,33 @@ public class TestFileStore extends LoggingBaseTest {
 
 
     @Test
+    public void testLoadPathTraversalSiblingDirectory() throws Exception {
+        // An attacker controlled file in a directory whose name starts with
+        // the name of the storage directory
+        File evilDir = new File(getTemporaryDirectory(), "store-evil");
+        FileStore evilStore = createStore(evilDir);
+        evilStore.save(createSession(evilStore, SESSION_ID));
+        Assert.assertTrue(new File(evilDir, SESSION_ID + FILE_EXT).isFile());
+
+        FileStore store = createStore(new File(getTemporaryDirectory(), "store"));
+
+        Assert.assertNull(store.load("../store-evil/" + SESSION_ID));
+    }
+
+
+    @Test
+    public void testSavePathTraversalSiblingDirectory() throws Exception {
+        File evilDir = new File(getTemporaryDirectory(), "store-evil");
+        Assert.assertTrue(evilDir.mkdirs());
+
+        FileStore store = createStore(new File(getTemporaryDirectory(), "store"));
+
+        store.save(createSession(store, "../store-evil/" + SESSION_ID));
+        Assert.assertFalse(new File(evilDir, SESSION_ID + FILE_EXT).exists());
+    }
+
+
+    @Test
     public void testRemovePathTraversal() throws Exception {
         File evilDir = new File(getTemporaryDirectory(), "evil");
         FileStore evilStore = createStore(evilDir);

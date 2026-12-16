@@ -593,6 +593,71 @@ public class TestDefaultServlet extends TomcatBaseTest {
         tomcat.stop();
     }
 
+    private static final String GLOBAL_XSLT_MARKER = "GLOBAL-XSLT-APPLIED";
+
+    /*
+     * The global XSLT file is located in the conf directory and must be used.
+     */
+    @Test
+    public void testGlobalXsltFileInsideConf() throws Exception {
+        Assert.assertTrue(doTestGlobalXsltFile("conf", "global.xsl"));
+    }
+
+    /*
+     * The global XSLT file is located in a directory whose name starts with
+     * "conf" but is not the conf directory. It must be ignored.
+     */
+    @Test
+    public void testGlobalXsltFileOutsideConf() throws Exception {
+        Assert.assertFalse(doTestGlobalXsltFile("conf-evil", "../conf-evil/global.xsl"));
+    }
+
+    private boolean doTestGlobalXsltFile(String xsltDirName, String globalXsltFile)
+            throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        File confDir = new File(getTemporaryDirectory(), "conf");
+        Assert.assertTrue(confDir.mkdirs() || confDir.isDirectory());
+        File xsltDir = new File(getTemporaryDirectory(), xsltDirName);
+        Assert.assertTrue(xsltDir.mkdirs() || xsltDir.isDirectory());
+        File xsltFile = new File(xsltDir, "global.xsl");
+        try (Writer w = new OutputStreamWriter(new FileOutputStream(xsltFile), "UTF-8")) {
+            w.write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
+                    "<xsl:stylesheet version=\"1.0\" " +
+                    "xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">\n" +
+                    "<xsl:output method=\"text\"/>\n" +
+                    "<xsl:template match=\"/\">" + GLOBAL_XSLT_MARKER + "</xsl:template>\n" +
+                    "</xsl:stylesheet>\n");
+        }
+
+        File appDir = new File(getTemporaryDirectory(), "xslt-webapp");
+        Assert.assertTrue(appDir.mkdirs() || appDir.isDirectory());
+        File content = new File(appDir, "index.txt");
+        try (Writer w = new OutputStreamWriter(new FileOutputStream(content), "UTF-8")) {
+            w.write("content");
+        }
+
+        Context ctxt = tomcat.addContext("", appDir.getAbsolutePath());
+        Wrapper defaultServlet = Tomcat.addServlet(ctxt, "default",
+                DefaultServlet.class.getName());
+        defaultServlet.addInitParameter("listings", "true");
+        defaultServlet.addInitParameter("globalXsltFile", globalXsltFile);
+        ctxt.addServletMappingDecoded("/", "default");
+
+        tomcat.start();
+
+        ByteChunk res = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + "/", res, null);
+        Assert.assertEquals(HttpServletResponse.SC_OK, rc);
+        String body = res.toString();
+        // The directory listing must always be generated
+        if (!body.contains(GLOBAL_XSLT_MARKER)) {
+            Assert.assertTrue(body, body.contains("index.txt"));
+            return false;
+        }
+        return true;
+    }
+
     public static int getUrl(String path, ByteChunk out,
             Map<String, List<String>> resHead) throws IOException {
         out.recycle();

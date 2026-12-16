@@ -18,14 +18,20 @@ package org.apache.catalina.authenticator;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.StringTokenizer;
 
 import javax.servlet.ServletException;
+import javax.servlet.ServletRequestEvent;
+import javax.servlet.ServletRequestListener;
 import javax.servlet.http.HttpServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -34,11 +40,14 @@ import org.junit.Test;
 
 import org.apache.catalina.Context;
 import org.apache.catalina.Valve;
+import org.apache.catalina.connector.Request;
+import org.apache.catalina.core.StandardContext;
 import org.apache.catalina.startup.SimpleHttpClient;
 import org.apache.catalina.startup.TesterMapRealm;
 import org.apache.catalina.startup.TesterServlet;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
+import org.apache.tomcat.util.buf.ByteChunk;
 import org.apache.tomcat.util.descriptor.web.LoginConfig;
 import org.apache.tomcat.util.descriptor.web.SecurityCollection;
 import org.apache.tomcat.util.descriptor.web.SecurityConstraint;
@@ -103,6 +112,119 @@ public class TestFormAuthenticator extends TomcatBaseTest {
     // first, a set of tests where the server uses a cookie to carry
     // the current session ID during and after authentication, and
     // the client is prepared to return cookies with each request
+
+    @Test
+    public void testRequestListenerUsesFacade() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        Tomcat.addServlet(ctx, "protected", new TesterServlet());
+        ctx.addServletMappingDecoded("/protected", "protected");
+        // Login and error pages just need to respond "OK". The error page is
+        // reached by forwarding the POST to j_security_check.
+        Tomcat.addServlet(ctx, "login", new OkServlet());
+        ctx.addServletMappingDecoded("/login", "login");
+        Tomcat.addServlet(ctx, "error", new OkServlet());
+        ctx.addServletMappingDecoded("/error", "error");
+
+        // Configure the security constraints
+        SecurityConstraint constraint = new SecurityConstraint();
+        SecurityCollection collection = new SecurityCollection();
+        collection.addPatternDecoded("/protected");
+        constraint.addCollection(collection);
+        constraint.addAuthRole("tomcat");
+        ctx.addConstraint(constraint);
+        ctx.addSecurityRole("tomcat");
+
+        // Configure authentication
+        LoginConfig lc = new LoginConfig();
+        lc.setAuthMethod("FORM");
+        lc.setLoginPage("/login");
+        lc.setErrorPage("/error");
+        ctx.setLoginConfig(lc);
+        ctx.getPipeline().addValve(new FormAuthenticator());
+
+        TesterMapRealm realm = new TesterMapRealm();
+        realm.addUser("tomcat", "tomcat");
+        realm.addUserRole("tomcat", "tomcat");
+        ctx.setRealm(realm);
+
+        RequestTypeListener listener = new RequestTypeListener();
+        ((StandardContext) ctx).addApplicationEventListener(listener);
+
+        tomcat.start();
+
+        // Forwarded to the login page
+        ByteChunk bc = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + "/protected", bc, null);
+        assertEquals(200, rc);
+        assertEquals("OK", bc.toString());
+
+        // Invalid credentials are forwarded to the error page
+        bc.recycle();
+        rc = postUrl("j_username=tomcat&j_password=wrong".getBytes(StandardCharsets.ISO_8859_1),
+                "http://localhost:" + getPort() + "/j_security_check", bc, null);
+        assertEquals(200, rc);
+        assertEquals("OK", bc.toString());
+
+        // Two requests, each with an event pair fired by the host valve and an
+        // event pair fired by the authenticator for the forward
+        listener.waitForEvents(8);
+        assertEquals(listener.events.toString(), 8, listener.events.size());
+
+        // Request listeners must never be given access to the container's
+        // internal request object
+        assertTrue(listener.internal.toString(), listener.internal.isEmpty());
+    }
+
+
+    private static class RequestTypeListener implements ServletRequestListener {
+
+        private final List<String> events = Collections.synchronizedList(new ArrayList<String>());
+        private final List<String> internal = Collections.synchronizedList(new ArrayList<String>());
+
+        @Override
+        public void requestInitialized(ServletRequestEvent sre) {
+            record("init", sre);
+        }
+
+        @Override
+        public void requestDestroyed(ServletRequestEvent sre) {
+            record("destroy", sre);
+        }
+
+        private void record(String type, ServletRequestEvent sre) {
+            String event = type + " " + ((HttpServletRequest) sre.getServletRequest()).getRequestURI();
+            if (sre.getServletRequest() instanceof Request) {
+                internal.add(event);
+            }
+            events.add(event);
+        }
+
+        private void waitForEvents(int count) throws InterruptedException {
+            int wait = 0;
+            while (events.size() < count && wait < 100) {
+                Thread.sleep(100);
+                wait++;
+            }
+        }
+    }
+
+
+    private static final class OkServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected void service(HttpServletRequest req, HttpServletResponse resp)
+                throws ServletException, IOException {
+            resp.setContentType("text/plain");
+            resp.getWriter().print("OK");
+        }
+    }
+
 
     @Test
     public void testGetWithCookies() throws Exception {

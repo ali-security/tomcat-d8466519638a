@@ -18,8 +18,10 @@ package org.apache.catalina.core;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
+import javax.servlet.AsyncContext;
 import javax.servlet.ServletException;
 import javax.servlet.ServletRequestEvent;
 import javax.servlet.ServletRequestListener;
@@ -31,7 +33,10 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import org.apache.catalina.Context;
+import org.apache.catalina.Wrapper;
+import org.apache.catalina.connector.Request;
 import org.apache.catalina.connector.Response;
+import org.apache.catalina.startup.TesterServlet;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
 import org.apache.tomcat.util.buf.ByteChunk;
@@ -129,6 +134,114 @@ public class TestStandardHostValve extends TomcatBaseTest {
         Assert.assertTrue(result.contains("Visit requestInitialized"));
         Assert.assertTrue(result.contains("Visit requestDestroyed"));
     }
+
+    @Test
+    public void testRequestListenerUsesFacade() throws Exception {
+        // Set up a container
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        Tomcat.addServlet(ctx, "sync", new TesterServlet());
+        ctx.addServletMappingDecoded("/sync", "sync");
+
+        Wrapper wrapper = Tomcat.addServlet(ctx, "async", new AsyncServlet());
+        wrapper.setAsyncSupported(true);
+        ctx.addServletMappingDecoded("/async", "async");
+
+        RequestTypeListener listener = new RequestTypeListener();
+        ((StandardContext) ctx).addApplicationEventListener(listener);
+
+        tomcat.start();
+
+        ByteChunk bc = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + "/sync", bc, null);
+        Assert.assertEquals(200, rc);
+
+        bc.recycle();
+        rc = getUrl("http://localhost:" + getPort() + "/async", bc, null);
+        Assert.assertEquals(200, rc);
+        Assert.assertEquals("OK", bc.toString());
+
+        // The request destroyed events may be fired after the client has
+        // read the response
+        listener.waitForEvents(4);
+
+        // Request listeners must never be given access to the container's
+        // internal request object
+        Assert.assertEquals(listener.getInternal().toString(), 0, listener.getInternal().size());
+        Assert.assertTrue(listener.getEvents().toString(), listener.getEvents().contains("init /sync"));
+        Assert.assertTrue(listener.getEvents().toString(), listener.getEvents().contains("destroy /sync"));
+        Assert.assertTrue(listener.getEvents().toString(), listener.getEvents().contains("init /async"));
+        Assert.assertTrue(listener.getEvents().toString(), listener.getEvents().contains("destroy /async"));
+    }
+
+
+    public static class RequestTypeListener implements ServletRequestListener {
+
+        private final List<String> events = Collections.synchronizedList(new ArrayList<String>());
+        private final List<String> internal = Collections.synchronizedList(new ArrayList<String>());
+
+        @Override
+        public void requestInitialized(ServletRequestEvent sre) {
+            record("init", sre);
+        }
+
+        @Override
+        public void requestDestroyed(ServletRequestEvent sre) {
+            record("destroy", sre);
+        }
+
+        private void record(String type, ServletRequestEvent sre) {
+            String event = type + " " + ((HttpServletRequest) sre.getServletRequest()).getRequestURI();
+            if (sre.getServletRequest() instanceof Request) {
+                internal.add(event);
+            }
+            events.add(event);
+        }
+
+        public List<String> getEvents() {
+            return events;
+        }
+
+        public List<String> getInternal() {
+            return internal;
+        }
+
+        public void waitForEvents(int count) throws InterruptedException {
+            int wait = 0;
+            while (events.size() < count && wait < 100) {
+                Thread.sleep(100);
+                wait++;
+            }
+        }
+    }
+
+
+    private static class AsyncServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected void doGet(HttpServletRequest req, HttpServletResponse resp)
+                throws ServletException, IOException {
+            final AsyncContext ac = req.startAsync();
+            ac.start(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        ac.getResponse().setContentType("text/plain");
+                        ac.getResponse().getWriter().print("OK");
+                    } catch (IOException ioe) {
+                        // Ignore
+                    }
+                    ac.complete();
+                }
+            });
+        }
+    }
+
 
     private void doTestErrorPageHandling(int error, String report)
             throws Exception {

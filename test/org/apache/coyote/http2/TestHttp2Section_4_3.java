@@ -36,6 +36,7 @@ public class TestHttp2Section_4_3 extends Http2TestBase {
 
     private static final String MARKER_HEADER_NAME = "x-marker";
     private static final String MARKER_HEADER_VALUE = "marker-value";
+    private static final int LARGE_HEADER_VALUE_LENGTH = 3000;
 
     @Test
     public void testHeaderDecodingError() throws Exception {
@@ -317,5 +318,82 @@ public class TestHttp2Section_4_3 extends Http2TestBase {
 
         Assert.assertTrue(output.getTrace(), output.getTrace().startsWith(
                 "0-Goaway-[1]-[" + Http2Error.COMPRESSION_ERROR.getCode() + "]-["));
+    }
+
+
+    @Test
+    public void testHeaderLargerThanReadBuffer() throws Exception {
+        // Header block sent in a single HEADERS frame
+        doTestHeaderLargerThanReadBuffer(Integer.MAX_VALUE);
+    }
+
+
+    @Test
+    public void testHeaderLargerThanReadBufferInContinuation() throws Exception {
+        // Header block split over HEADERS and CONTINUATION frames, none of
+        // which is larger than the default header read buffer
+        doTestHeaderLargerThanReadBuffer(1000);
+    }
+
+
+    /*
+     * CVE-2016-6817. A header that is larger than the default header read
+     * buffer (1024 bytes) used to trigger an infinite loop in the parser. The
+     * header must be read and the request processed. Once the header block has
+     * been processed the connection must remain usable.
+     */
+    private void doTestHeaderLargerThanReadBuffer(int maxFragmentSize) throws Exception {
+        // HTTP2 upgrade
+        http2Connect();
+
+        StringBuilder largeValue = new StringBuilder(LARGE_HEADER_VALUE_LENGTH);
+        for (int i = 0; i < LARGE_HEADER_VALUE_LENGTH; i++) {
+            largeValue.append('x');
+        }
+
+        List<Header> headers = new ArrayList<>(4);
+        headers.add(new Header(":method", "GET"));
+        headers.add(new Header(":path", "/simple"));
+        headers.add(new Header(":authority", "localhost:" + getPort()));
+        headers.add(new Header("x-large", largeValue.toString()));
+
+        ByteBuffer headerBlock = ByteBuffer.allocate(8192);
+        buildGetRequest(new byte[9], headerBlock, null, headers, 3);
+        // The encoded header block must not fit in the default read buffer
+        Assert.assertTrue(Integer.toString(headerBlock.limit()), headerBlock.limit() > 1024);
+
+        boolean first = true;
+        while (headerBlock.hasRemaining()) {
+            int fragmentSize = Math.min(maxFragmentSize, headerBlock.remaining());
+            byte[] fragment = new byte[fragmentSize];
+            headerBlock.get(fragment);
+
+            byte[] frameHeader = new byte[9];
+            ByteUtil.setThreeBytes(frameHeader, 0, fragmentSize);
+            if (first) {
+                frameHeader[3] = FrameType.HEADERS.getIdByte();
+                // Flags. end of stream (0x01)
+                frameHeader[4] = 0x01;
+                first = false;
+            } else {
+                frameHeader[3] = FrameType.CONTINUATION.getIdByte();
+            }
+            if (!headerBlock.hasRemaining()) {
+                // Flags. end of headers (0x04)
+                frameHeader[4] += 0x04;
+            }
+            // Stream id
+            ByteUtil.set31Bits(frameHeader, 5, 3);
+            writeFrame(frameHeader, ByteBuffer.wrap(fragment));
+        }
+
+        readSimpleGetResponse();
+        Assert.assertEquals(getSimpleResponseTrace(3), output.getTrace());
+        output.clearTrace();
+
+        // The connection must remain usable
+        sendSimpleGetRequest(5);
+        readSimpleGetResponse();
+        Assert.assertEquals(getSimpleResponseTrace(5), output.getTrace());
     }
 }

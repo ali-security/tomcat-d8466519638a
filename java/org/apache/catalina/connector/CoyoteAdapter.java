@@ -200,6 +200,11 @@ public class CoyoteAdapter implements Adapter {
                         }
                     } catch (Throwable t) {
                         ExceptionUtils.handleThrowable(t);
+                        // Flag the error before the listener is called so
+                        // that, if the listener completes the request,
+                        // onComplete() is fired before the connection is
+                        // closed
+                        res.action(ActionCode.CLOSE_NOW, t);
                         writeListener.onError(t);
                         success = false;
                     } finally {
